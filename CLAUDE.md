@@ -142,6 +142,10 @@ LeoHR.Server/
 
 ## Rules
 
+**The ticket is the source of truth.** When a ticket (acceptance criteria or tech lead notes) conflicts with a rule
+below, follow the ticket, and in the same change update the rule here so it states the exception and its reason.
+Mention the rule change in the MR description.
+
 1. **One feature = one folder** under `Features/`: controller, `I<Feature>Service`, `<Feature>Service`, `Dto/`. A new use case is a new method on that service, not a new class.
 2. **Thin controllers:** one action = one service call, no business logic. Validate DTOs with `DataAnnotations`.
 3. **Slices never reference each other** — not directly, and not through a `Shared/` interface resolved to another slice's main service.
@@ -154,5 +158,7 @@ LeoHR.Server/
 7. **Audited entities inherit `BaseAuditableEntity`**; never set its fields by hand.
 8. **Comments:** one line for a non-obvious *why*. Never describe UI behaviour.
 9. **HR-editable seed data** goes in raw SQL in a migration's `Up()`, not `HasData` (a later seed change overwrites HR's edits). `HasData` is only for read-only lists.
-10. **API dates are UTC `DateTime`:** every date in a response is a `DateTime` in UTC (ISO 8601 with `Z`); the client converts it to local time for display. Don't return `DateOnly`.
-11. **List endpoints are paged:** take a filter model derived from `BaseFilterModel` (`PageNumber`, `PageSize`) `[FromQuery]` and return `PagedResult<T>` (`Shared/Models/Filter/`). Never return a bare `List<T>`.
+10. **API dates are UTC `DateTime`:** every moment in a response (created/updated/completed at, etc.) is a `DateTime` in UTC (ISO 8601 with `Z`); the client converts it to local time for display.
+    - Exception: a **calendar day** the entity stores as `DateOnly` (a flow's start date, a task's due date) is returned as `DateOnly` (`"2026-11-19"`). As a UTC timestamp it can show up as the day before.
+11. **List endpoints that keep growing are paged** (promotions, employees): take a filter model derived from `BaseFilterModel` (`PageNumber`, `PageSize`) `[FromQuery]` and return `PagedResult<T>` (`Shared/Models/Filter/`).
+    - Exception: a small, bounded list (e.g. the flows created from one onboarding type, a few dozen at most) returns a plain array, no paging.
