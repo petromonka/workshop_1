@@ -45,7 +45,13 @@ dotnet test LeoHR.Server.IntegrationTests    # starts its own Postgres via Testc
 ```
 
 If `LEOHR_TEST_CONNECTION_STRING` is set, `LeoHrApiFactory` uses that database instead of a container (CI does
-this; see `.claude/rules/ci.md`).
+this; see Deployment).
+
+**Upgrade EF Core together with .NET.** When the .NET major goes up, move `Npgsql.EntityFrameworkCore.PostgreSQL`,
+`EFCore.NamingConventions` and `Microsoft.EntityFrameworkCore.Tools` to the matching major in the same change.
+A newer C# than EF Core breaks queries at run time with no build warning: C# 14 binds `array.Contains(x)` to
+`MemoryExtensions.Contains(ReadOnlySpan<T>, T)`, which EF Core 9 can't translate (500s on Test, Oct 2026). On
+EF Core 10 arrays in `Contains` are fine; don't bring back the array-to-list workaround.
 
 ### Frontend (`leohr.client/`)
 
@@ -98,20 +104,91 @@ Employee records, promotions, activities and onboarding data are personal data.
 - Never log personal fields (names, emails) and never put them in error messages; log ids instead.
 - Treat logging, exports and new endpoints as sensitive. Flag any change that widens which roles can see the data.
 
-### Where the detailed rules live
+### Backend — Vertical Slice Architecture
 
-Loaded only when you work on matching files:
+One folder per feature under `Features/`, one service per feature (methods, not handler classes), thin
+controllers, DTO validation via `DataAnnotations`. Slices never reference each other — see rule 3 below
+and `LeoHR.Server/README.md`.
 
-- `.claude/rules/backend.md` (`LeoHR.Server/**`): Vertical Slice Architecture rules, Results pattern, dates, paging.
-- `.claude/rules/frontend.md` (`leohr.client/**`): NgModule structure, Angular idioms, styling.
-- `.claude/rules/dependencies.md` (`*.csproj`): upgrade EF Core together with .NET.
-- `.claude/rules/ci.md` (`.gitlab-ci.yml`): the integration-test job.
-- Feature notes in `CLAUDE.md` files next to the code (e.g. `LeoHR.Server/Shared/Email/CLAUDE.md`).
+> The server README's section 11 ("throw domain-meaningful exceptions") is outdated. The codebase uses the
+> **FluentResults** Results pattern (rule 6 below): services return `Result`/`Result<T>`, controllers call
+> `.ToActionResult()` from `Shared/Extensions/ResultExtensions.cs`.
+
+### Frontend structure
+
+- **NgModule-based**, not standalone (`angular.json` schematics set `standalone: false`; components declare
+  `standalone: false` explicitly). This overrides the "standalone always" guidance in the
+  `angular21-best-practices` skill — do **not** convert this project to standalone components.
+- Feature folders under `src/app/<feature>/` with `components/`, `services/`, `models/`, and a
+  `<feature>.module.ts` + `<feature>-routing.module.ts`. App-wide singletons in `src/app/core/`
+  (auth, guards, strategies). Reusable UI in `src/app/shared/`.
+- Modern Angular idioms still apply: `inject()`, `signal()`/`computed()`, `ChangeDetectionStrategy.OnPush`,
+  `takeUntilDestroyed`, RxJS streams over imperative component code, and built-in control flow
+  (`@if`/`@for`/`@switch`/`@empty`) — `*ngIf`/`*ngFor` are lint errors and `CommonModule` should not be imported.
+- Signal-based component APIs: `input()`, `output()`, `model()` instead of `@Input()`/`@Output()`/`@Input() set`;
+  `computed()` for derived state, `effect()` only when a side effect is unavoidable.
+- Another feature module's service is called only to read; changes go through the owning feature.
+- Styling: Tailwind v4 utilities directly in templates; colors as CSS variables in `:root` (`styles.css`);
+  component CSS only when unavoidable, scoped to the file that uses it.
 
 ### Deployment (GitLab CI, `.gitlab-ci.yml`)
 
 `develop` → build + deploy to Test (automatic). `master` → build + deploy to Production (manual gate).
 `dotnet publish` runs the Angular build itself (via the `.esproj` project reference) and emits the SPA into
 `wwwroot/`, so a single ASP.NET process serves both the SPA and `/api`, reverse-proxied by Nginx on EC2.
-CI fails the build on `dotnet format --verify-no-changes`, and the `integration-test` job gates the Production
-deploy (`.claude/rules/ci.md`).
+CI fails the build on `dotnet format --verify-no-changes`.
+
+The `integration-test` job runs `LeoHR.Server.IntegrationTests` on MRs, `develop` and `master`. It gates the
+Production deploy; the Test deploy on `develop` doesn't wait for it, so the MR is the gate there.
+- Runners can't run Docker in a job (no dind, no socket mount: both need a runner admin change and hand jobs
+  the host), so Postgres is a `postgres:16` job service passed via `LEOHR_TEST_CONNECTION_STRING`.
+- `-p:ShouldRunNpmInstall=false`: the SDK image has no Node, and the client `.esproj` would run `npm install`.
+- No `retry:` on purpose, so a flaky test isn't hidden.
+
+---
+
+# LeoHR — Architecture Rules
+
+Backend follows **Vertical Slice Architecture (VSA)** with plain controllers and **one service per feature**. No MediatR, no FluentValidation (use `DataAnnotations`), no CQRS, no per-use-case handler classes, no repository pattern.
+
+See `LeoHR.Server/README.md` for the full guide and rationale.
+
+## Folder layout
+
+```
+LeoHR.Server/
+  Features/<FeatureName>/        ← one folder per business feature
+    <FeatureName>Controller.cs    ← thin controller, one action per use case
+    I<FeatureName>Service.cs      ← service interface
+    <FeatureName>Service.cs       ← service impl, many methods
+    Dto/                          ← feature-specific DTOs
+  Shared/                         ← everything cross-feature: shared services (DbContexts, auth, email, toggles) AND passive types (DTOs, enums, constants)
+  Models/Entities/                ← EF Core entities (shared across slices)
+  Program.cs
+```
+
+## Rules
+
+1. **One feature = one folder** under `Features/`: controller, `I<Feature>Service`, `<Feature>Service`, `Dto/`. A new use case is a new method on that service, not a new class.
+2. **Thin controllers:** one action = one service call, no business logic. Validate DTOs with `DataAnnotations`.
+3. **Slices never reference each other** — not directly, and not through a `Shared/` interface resolved to another slice's main service.
+   - Read another slice's tables straight from `LeoHrDbContext` (`.AsNoTracking()` unless attached to an entity you save).
+   - Write only your own entities. A write to another slice goes through a `Shared/` interface on a dedicated `<Purpose>Service` in the owning slice (e.g. `IPromotionActivities` → `PromotionActivitiesService`); wrap both saves in a transaction when they must land together.
+   - Fix a violation in the MR that meets it.
+4. **`Shared/`** holds cross-cutting infra (DbContexts, email, auth, Employee API) and types used by 2+ slices. Entities live in `Models/Entities/`.
+5. **Register in `Program.cs`** as `AddScoped<IXxx, XxxService>()`. Never forward a `Shared/` interface with `GetRequiredService<…Service>()`.
+6. **Results, not exceptions:** services return `Result`/`Result<T>`; controllers call `.ToActionResult()`.
+   - Status codes come from `ResultExtensions.DetermineStatusCode`. Every duplicate-resource failure is a
+     `DuplicateResourceError` → 409 (`errorCode: DUPLICATE_RESOURCE`) on every endpoint; any other broken
+     business rule is `BusinessRuleError` → 400. Rules that only look like duplicates (`OverallActiveSubmittedOnce`,
+     `AlreadyCompletedInLevel`) stay 400. Don't add a separate conflict/in-use error class for 409.
+7. **Audited entities inherit `BaseAuditableEntity`**; never set its fields by hand.
+8. **Comments:** one line for a non-obvious *why*. Never describe UI behaviour.
+9. **HR-editable seed data** goes in raw SQL in a migration's `Up()`, not `HasData` (a later seed change overwrites HR's edits). `HasData` is only for read-only lists.
+10. **API dates are UTC `DateTime`:** every date in a response is a `DateTime` in UTC (ISO 8601 with `Z`); the client converts it to local time for display. Don't return `DateOnly`.
+    - **"Today" in server filters comes from the browser.** When the server filters or counts relative to today
+      (Overdue, Due today), the client sends its local date as `today=yyyy-MM-dd`; the server falls back to
+      `DateOnly.FromDateTime(DateTime.UtcNow)` only when it's missing (e.g. `OnboardingTaskFilterModel.Today`).
+      The row pills are computed from the browser's date, so server UTC would disagree with them between about
+      00:00 and 03:00 Kyiv time.
+11. **List endpoints are paged:** take a filter model derived from `BaseFilterModel` (`PageNumber`, `PageSize`) `[FromQuery]` and return `PagedResult<T>` (`Shared/Models/Filter/`). Never return a bare `List<T>`.
