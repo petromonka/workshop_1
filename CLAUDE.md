@@ -83,6 +83,11 @@ OIDC against Leobit IdentityServer (`test.identity.leobit.co` / `identity.leobit
 `angular-oauth2-oidc`; server uses JwtBearer (`AddLeoHRAuthentication`). Two authorization policies:
 `Policies.Default` (the default policy) and `Policies.Manage`. Controllers are `[Authorize]`; manage-only
 actions add `[Authorize(Policy = nameof(Policies.Manage))]`.
+- Exception: onboarding endpoints are gated by the `LeoHROnboarding` claim, not `LeoHRManage`, so they use the
+  onboarding policies in `Shared/Extensions/Authentication/Policies.cs`. Actions limited to onboarding admins
+  (`ReadWrite` on the claim, e.g. `GET /api/onboarding/flows/starting-soon`) add
+  `[Authorize(Policy = nameof(Policies.OnboardingAdmin))]`; `Policies.Manage` would let in non-onboarding
+  managers and keep out onboarding HR.
 
 ### Backend — Vertical Slice Architecture
 

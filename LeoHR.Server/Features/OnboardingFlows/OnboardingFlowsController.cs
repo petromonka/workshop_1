@@ -7,6 +7,7 @@ using LeoHR.Server.Shared.Onboarding;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 
 namespace LeoHR.Server.Features.OnboardingFlows;
 
@@ -26,6 +27,14 @@ public class OnboardingFlowsController(IOnboardingFlowsService service, IOnboard
     public async Task<ActionResult<OnboardingFlowDto>> GetById(int id)
     {
         Result<OnboardingFlowDto> result = await service.GetById(id);
+        return result.ToActionResult();
+    }
+
+    [HttpGet("starting-soon")]
+    [Authorize(Policy = nameof(Policies.OnboardingAdmin))]
+    public async Task<ActionResult<List<StartingSoonFlowDto>>> GetStartingSoon([FromQuery, BindRequired] DateOnly today)
+    {
+        Result<List<StartingSoonFlowDto>> result = await service.GetStartingSoon(today);
         return result.ToActionResult();
     }
 
